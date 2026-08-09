@@ -1,307 +1,485 @@
-#include <iostream>
-#include <vector>
-#include <string>
 #include <algorithm>
-#include <cmath>
+#include <cctype>
+#include <cstdlib>
+#include <iostream>
+#include <sstream>
+#include <string>
+#include <vector>
 
-struct Position {
-    int x;
-    int y;
-};
+struct p {int x; int y;};
+struct LastMove { int from_x; int from_y; int to_x; int to_y; char piece; };
 
-struct GameState {
-    std::vector<Position> white_cord_pawn;
-    std::vector<Position> black_cord_pawn;
-    std::vector<Position> white_where;
-    std::vector<Position> black_where;
-} st;
+using Board = std::vector<std::vector<char>>;
 
-char current_move_color = 'n';
+bool is_en_passant_capture(const Board& board, int from_x, int from_y, int to_x, int to_y, char current_player, const LastMove& last_move);
+bool is_square_attacked(const Board& board, int x, int y, char attacker_color);
+bool is_in_check(const Board& board, char player);
+bool would_leave_king_in_check(const Board& board, int from_x, int from_y, int to_x, int to_y, char current_player, const LastMove& last_move);
 
-void print_board(const std::vector<std::vector<char>>& board) {
-    for (const auto &row : board) {
-        for (char cell : row) {
-            std::cout << cell << " ";
+
+
+bool inside(int x, int y) {
+    return x >= 0 && x < 8 && y >= 0 && y < 8;
+}
+
+char piece_color(char piece) {
+    if (piece == 'e') {
+        return ' ';
+    }
+    return std::islower(static_cast<unsigned char>(piece)) ? 'w' : 'b';
+}
+
+bool is_own_piece(char piece, char current_player) {
+    return piece != 'e' && piece_color(piece) == current_player;
+}
+
+bool is_enemy_piece(char piece, char current_player) {
+    return piece != 'e' && piece_color(piece) != ' ' && piece_color(piece) != current_player;
+}
+
+bool path_clear(const Board& board, int from_x, int from_y, int to_x, int to_y) {
+    int step_x = (to_x > from_x) ? 1 : ((to_x < from_x) ? -1 : 0);
+    int step_y = (to_y > from_y) ? 1 : ((to_y < from_y) ? -1 : 0);
+
+    int x = from_x + step_x;
+    int y = from_y + step_y;
+
+    while (x != to_x || y != to_y) {
+        if (board[x][y] != 'e') {
+            return false;
+        }
+        x += step_x;
+        y += step_y;
+    }
+
+    return true;
+}
+
+bool can_castle(const Board& board, char current_player, int from_x, int from_y, int to_x, int to_y,
+                bool king_moved, bool rook_kingside_moved, bool rook_queenside_moved) {
+    int row = (current_player == 'w') ? 7 : 0;
+    if (from_x != row || from_y != 4) {
+        return false;
+    }
+
+    if (king_moved) {
+        return false;
+    }
+
+    char rook = (current_player == 'w') ? 'r' : 'R';
+    char enemy_color = (current_player == 'w') ? 'b' : 'w';
+
+    if (to_x != row) {
+        return false;
+    }
+
+    if (to_y == 6) {
+        if (rook_kingside_moved) {
+            return false;
+        }
+        if (board[row][5] != 'e' || board[row][6] != 'e') {
+            return false;
+        }
+        if (board[row][7] != rook) {
+            return false;
+        }
+        if (is_square_attacked(board, row, 4, enemy_color) ||
+            is_square_attacked(board, row, 5, enemy_color) ||
+            is_square_attacked(board, row, 6, enemy_color)) {
+            return false;
+        }
+        return true;
+    }
+
+    if (to_y == 2) {
+        if (rook_queenside_moved) {
+            return false;
+        }
+        if (board[row][1] != 'e' || board[row][2] != 'e' || board[row][3] != 'e') {
+            return false;
+        }
+        if (board[row][0] != rook) {
+            return false;
+        }
+        if (is_square_attacked(board, row, 4, enemy_color) ||
+            is_square_attacked(board, row, 3, enemy_color) ||
+            is_square_attacked(board, row, 2, enemy_color)) {
+            return false;
+        }
+        return true;
+    }
+
+    return false;
+}
+
+void print_board(const Board& board) {
+    std::cout << "  0 1 2 3 4 5 6 7\n";
+    for (int row = 0; row < 8; ++row) {
+        std::cout << row << " ";
+        for (int col = 0; col < 8; ++col) {
+            std::cout << board[row][col] << " ";
         }
         std::cout << "\n";
     }
 }
 
-bool isBetween(int a, int b, int c) {
-    return c > std::min(a, b) && c < std::max(a, b);
+void init_board(Board& board) {
+    const char black_back_rank[8] = {'R', 'N', 'B', 'Q', 'K', 'B', 'N', 'R'};
+    const char white_back_rank[8] = {'r', 'n', 'b', 'q', 'k', 'b', 'n', 'r'};
+
+    for (int col = 0; col < 8; ++col) {
+        board[0][col] = black_back_rank[col];
+        board[1][col] = 'P';
+        board[6][col] = 'p';
+        board[7][col] = white_back_rank[col];
+    }
 }
 
-bool check_illegal_move(std::vector<std::vector<char>>& board, int from_x, int from_y, int target_x, int target_y, int figure_type) {
-    std::vector<char> black_figures = {'R', 'K', 'B', 'Q', 'A', 'B', 'K', 'R', 'P'};
-    std::vector<char> white_figures = {'r', 'k', 'b', 'q', 'a', 'b', 'k', 'r', 'p'};
-    
-    char tar = board[from_x][from_y];
-
-    bool is_white = std::any_of(white_figures.begin(), white_figures.end(), [tar](char f) { return f == tar; });
-    bool is_black = std::any_of(black_figures.begin(), black_figures.end(), [tar](char f) { return f == tar; });
-    
-    if (is_white) current_move_color = 'w';
-    else if (is_black) current_move_color = 'b';
-    else return true; 
-    
-    int check_x = std::abs(target_x - from_x);
-    int check_y = std::abs(target_y - from_y);
-    
-    if (target_x < 0 || target_x > 7 || target_y < 0 || target_y > 7) return true;
-
-    if (tar == 'p' || tar == 'P') {
-        if (current_move_color == 'w') {
-            if (from_x == 6 && check_x == 2 && from_y == target_y) {
-                if (board[from_x - 1][from_y] != 'e' || board[target_x][target_y] != 'e') return true;
-                return false; 
-            }
-            if (check_x == 1 && from_y == target_y && board[target_x][target_y] == 'e') return false; 
-            if (check_x == 1 && check_y == 1 && board[target_x][target_y] != 'e') return false; 
-            return true;
-        } else {
-            if (from_x == 1 && check_x == 2 && from_y == target_y) {
-                if (board[from_x + 1][from_y] != 'e' || board[target_x][target_y] != 'e') return true;
-                return false;
-            }
-            if (check_x == 1 && from_y == target_y && board[target_x][target_y] == 'e') return false;
-            if (check_x == 1 && check_y == 1 && board[target_x][target_y] != 'e') return false;
-            return true;
+char choose_promotion_piece(char current_player) {
+    bool white = (current_player == 'w');
+    while (true) {
+        std::cout << "Promote pawn to (q/r/b/n): ";
+        std::string choice;
+        if (!std::getline(std::cin, choice)) {
+            return white ? 'q' : 'Q';
         }
-    }
-    
-    if (figure_type == 0 || figure_type == 2 || figure_type == 3) {
-        int step_x = (target_x > from_x) ? 1 : ((target_x < from_x) ? -1 : 0);
-        int step_y = (target_y > from_y) ? 1 : ((target_y < from_y) ? -1 : 0);
-        
-        int curr_x = from_x + step_x;
-        int curr_y = from_y + step_y;
-        
-        while (curr_x != target_x || curr_y != target_y) {
-            if (board[curr_x][curr_y] != 'e') {
-                return true;   
-            }
-            curr_x += step_x;
-            curr_y += step_y;
+        if (choice.empty()) {
+            continue;
         }
+        char promo = std::tolower(static_cast<unsigned char>(choice[0]));
+        if (promo == 'q' || promo == 'r' || promo == 'b' || promo == 'n') {
+            return white ? promo : std::toupper(promo);
+        }
+        std::cout << "Invalid promotion choice. Enter q, r, b, or n.\n";
     }
-    
-    switch (figure_type) {
-        case 0: 
-            if (check_x * check_y != 0) return true;
-            break;
-        case 2: 
-            if (check_x != check_y) return true;
-            break;
-        case 3: 
-            if (check_x != check_y && check_x * check_y != 0) return true;
-            break;
-        case 1: 
-            if (check_x * check_y != 2) return true;
-            break;
-        case 4:
-            if (check_x > 1 || check_y > 1) return true;
-            break;
-    }
-    
-    char destination_piece = board[target_x][target_y];
-    if (destination_piece != 'e') {
-        bool dest_is_white = std::any_of(white_figures.begin(), white_figures.end(), [destination_piece](char f) { return f == destination_piece; });
-        if (current_move_color == 'w' && dest_is_white) return true;
-        if (current_move_color == 'b' && !dest_is_white) return true;
+}
+
+bool is_legal_move(const Board& board, int from_x, int from_y, int to_x, int to_y, char current_player, const LastMove& last_move,
+                   bool king_moved, bool rook_kingside_moved, bool rook_queenside_moved) {
+    if (!inside(from_x, from_y) || !inside(to_x, to_y)) {
+        return false;
     }
 
-    bool check_black = (current_move_color == 'b');
-    int king_idx = 4; 
+    char piece = board[from_x][from_y];
+    if (piece == 'e' || piece_color(piece) != current_player) {
+        return false;
+    }
 
-    const auto& my_where = check_black ? st.black_where : st.white_where;
-    const auto& enemy_where = check_black ? st.white_where : st.black_where;
-    const auto& enemy_pawns = check_black ? st.white_cord_pawn : st.black_cord_pawn;
+    char target = board[to_x][to_y];
+    if (is_own_piece(target, current_player)) {
+        return false;
+    }
 
-    if (my_where.size() > (size_t)king_idx) {
-        int kx = my_where[king_idx].x; 
-        int ky = my_where[king_idx].y;
+    int dx = to_x - from_x;
+    int dy = to_y - from_y;
+    int abs_dx = std::abs(dx);
+    int abs_dy = std::abs(dy);
+    bool legal = false;
 
-        for (size_t i = 0; i < enemy_where.size(); ++i) {
-            int ex = enemy_where[i].x;
-            int ey = enemy_where[i].y;
-            if (ex < 0 || ey < 0) continue; 
-            
-            char enemy_char = board[ex][ey];
-            bool on_same_line = false;
-            bool is_diagonal = false;
-
-            if (ex == kx || ey == ky) {
-                on_same_line = true; 
-            } else if (std::abs(ex - kx) == std::abs(ey - ky)) {
-                on_same_line = true; 
-                is_diagonal = true;
-            }
-
-            if (!on_same_line) continue; 
-
-            char r_type = check_black ? 'r' : 'R';
-            char q_type = check_black ? 'q' : 'Q';
-            char b_type = check_black ? 'b' : 'B';
-
-            if (!is_diagonal && (enemy_char != r_type && enemy_char != q_type)) continue;
-            if (is_diagonal && (enemy_char != b_type && enemy_char != q_type)) continue;
-
-            int blocking_pieces_count = 0;
-
-            for (size_t j = 0; j < my_where.size(); ++j) {
-                int my_x = my_where[j].x;
-                int my_y = my_where[j].y;
-
-                if (my_x == kx && my_y == ky) continue; 
-                if (my_x < 0 || my_y < 0) continue;     
-
-                bool between_x = isBetween(kx, ex, my_x) || (kx == ex && my_x == kx);
-                bool between_y = isBetween(ky, ey, my_y) || (ky == ey && my_y == ky);
-
-                if (between_x && between_y) {
-                    if (is_diagonal) {
-                        if (std::abs(my_x - kx) == std::abs(my_y - ky)) {
-                            blocking_pieces_count++;
-                        }
-                    } else {
-                        blocking_pieces_count++;
-                    }
+    switch (std::tolower(static_cast<unsigned char>(piece))) {
+        case 'p': {
+            int direction = (current_player == 'w') ? -1 : 1;
+            if (dy == 0) {
+                if (dx == direction && target == 'e') {
+                    legal = true;
+                }
+                if (from_x == (current_player == 'w' ? 6 : 1) && dx == 2 * direction && target == 'e' && board[from_x + direction][from_y] == 'e') {
+                    legal = true;
+                }
+            } else if (abs_dy == 1 && dx == direction) {
+                if (is_enemy_piece(target, current_player) || is_en_passant_capture(board, from_x, from_y, to_x, to_y, current_player, last_move)) {
+                    legal = true;
                 }
             }
-
-            if (blocking_pieces_count == 0) {
-                return true; 
-            }
-            if (blocking_pieces_count == 1) {
-                continue; 
-            }
+            break;
         }
-
-        char target_knight = check_black ? 'k' : 'K';
-        int knightMoves = { {-2,-1}, {-2,1}, {-1,-2}, {-1,2}, {1,-2}, {1,2}, {2,-1}, {2,1} };
-        for (int i = 0; i < 8; ++i) {
-            int nx = kx + knightMoves[i];
-            int ny = ky + knightMoves[i];
-            if (nx >= 0 && nx < 8 && ny >= 0 && ny < 8) {
-                if (board[nx][ny] == target_knight) return true; 
+        case 'r':
+            if (dx != 0 && dy != 0) {
+                return false;
             }
-        }
-
-        char target_pawn = check_black ? 'p' : 'P';
-        int pawn_row_offset = check_black ? 1 : -1; 
-
-        for (size_t i = 0; i < enemy_pawns.size(); ++i) {
-            int px = enemy_pawns[i].x;
-            int py = enemy_pawns[i].y;
-            if (px < 0 || py < 0) continue; 
-            
-            if (px == kx + pawn_row_offset && std::abs(py - ky) == 1) {
-                if (board[px][py] == target_pawn) return true;
+            legal = path_clear(board, from_x, from_y, to_x, to_y);
+            break;
+        case 'b':
+            if (dx == 0 && dy == 0) {
+                return false;
             }
-        }
+            if (abs_dx != abs_dy) {
+                return false;
+            }
+            legal = path_clear(board, from_x, from_y, to_x, to_y);
+            break;
+        case 'q':
+            if (dx == 0 && dy == 0) {
+                return false;
+            }
+            if (dx != 0 && dy != 0 && abs_dx != abs_dy) {
+                return false;
+            }
+            legal = path_clear(board, from_x, from_y, to_x, to_y);
+            break;
+        case 'n':
+            legal = (abs_dx == 2 && abs_dy == 1) || (abs_dx == 1 && abs_dy == 2);
+            break;
+        case 'k':
+            if (abs_dx <= 1 && abs_dy <= 1 && !(abs_dx == 0 && abs_dy == 0)) {
+                legal = true;
+            } else if (abs_dx == 0 && (dy == 2 || dy == -2)) {
+                legal = can_castle(board, current_player, from_x, from_y, to_x, to_y,
+                                   king_moved, rook_kingside_moved, rook_queenside_moved);
+            }
+            break;
+        default:
+            return false;
     }
-    
-    return false; 
+
+    if (!legal) {
+        return false;
+    }
+
+    if (would_leave_king_in_check(board, from_x, from_y, to_x, to_y, current_player, last_move)) {
+        return false;
+    }
+
+    return true;
 }
 
-void special_movement(std::vector<std::vector<char>>& board, int target_x, int target_y) {
-    if (current_move_color == 'w' && target_x == 7 && target_y == 6) {
-        if (board[7][5] == 'e' && board[7][6] == 'e' && board[7][7] == 'r') {
-            board[7][6] = 'a'; 
-            board[7][5] = 'r'; 
-            board[7][4] = 'e'; 
-            board[7][7] = 'e'; 
-            std::cout << "Рокировка выполнена!\n";            
-        } else if (board[7][3] == 'e' && board[7][2] == 'e' && board[7][1] == 'e' && board[7][0] == 'r') {
-            board[7][2] = 'a'; 
-            board[7][3] = 'r'; 
-            board[7][4] = 'e'; 
-            board[7][0] = 'e'; 
-            std::cout << "Рокировка выполнена!\n";            
-        }    
-    }
-    if (current_move_color == 'b' && target_x == 0 && target_y == 6) {
-        if (board[0][5] == 'e' && board[0][6] == 'e' && board[0][7] == 'R') {
-            board[0][6] = 'A'; 
-            board[0][5] = 'R'; 
-            board[0][4] = 'e'; 
-            board[0][7] = 'e'; 
-            std::cout << "Рокировка выполнена!\n";            
-        } else if (board[0][3] == 'e' && board[0][2] == 'e' && board[0][1] == 'e' && board[0][0] == 'R') {
-            board[0][2] = 'A'; 
-            board[0][3] = 'R'; 
-            board[0][4] = 'e'; 
-            board[0][0] = 'e'; 
-            std::cout << "Рокировка выполнена!\n";            
-        }    
+bool is_en_passant_capture(const Board& board, int from_x, int from_y, int to_x, int to_y, char current_player, const LastMove& last_move) {
+    char piece = board[from_x][from_y];
+    if (std::tolower(static_cast<unsigned char>(piece)) != 'p') {
+        return false;
     }
 
-    if (current_move_color == 'w') {
-        if (board[4][from_y] == 'p' && target_x == 4 && (target_y == from_y + 1 || target_y == from_y - 1) && board[5][target_y] != 'e') {
-            board[5][target_y] = 'p';         
-        }
+    int dx = to_x - from_x;
+    int dy = to_y - from_y;
+    int direction = (current_player == 'w') ? -1 : 1;
+
+    if (dx != direction || std::abs(dy) != 1) {
+        return false;
     }
-    else if (current_move_color == 'b') {
-        if (board[3][from_y] == 'P' && target_x == 3 && (target_y == from_y + 1 || target_y == from_y - 1) && board[2][target_y] != 'e') {
-            board[2][target_y] = 'P';         
+    if (board[to_x][to_y] != 'e') {
+        return false;
+    }
+
+    char enemy_pawn = (current_player == 'w') ? 'P' : 'p';
+    int captured_row = from_x;
+    int captured_col = to_y;
+    if (!inside(captured_row, captured_col) || board[captured_row][captured_col] != enemy_pawn) {
+        return false;
+    }
+
+    return last_move.piece == enemy_pawn &&
+           last_move.to_x == captured_row &&
+           last_move.to_y == captured_col &&
+           std::abs(last_move.to_x - last_move.from_x) == 2;
+}
+
+bool is_square_attacked(const Board& board, int x, int y, char attacker_color) {
+    char pawn = (attacker_color == 'w') ? 'p' : 'P';
+    char knight = (attacker_color == 'w') ? 'n' : 'N';
+    char bishop = (attacker_color == 'w') ? 'b' : 'B';
+    char rook = (attacker_color == 'w') ? 'r' : 'R';
+    char queen = (attacker_color == 'w') ? 'q' : 'Q';
+    char king = (attacker_color == 'w') ? 'k' : 'K';
+
+    int pawn_row = (attacker_color == 'w') ? x - 1 : x + 1;
+    for (int dy : {-1, 1}) {
+        int px = pawn_row;
+        int py = y + dy;
+        if (inside(px, py) && board[px][py] == pawn) {
+            return true;
         }
     }
 
-    if (current_move_color == 'w') {
-        if (board[from_y][from_x] == board[6][from_y] && board[6][6] == 'p') {
-        string pick;
-        std::cout << "Выберите фигуру для превращения (Q, R, B, N): ";
-        std::cin >> pick;
-        if (pick == "Q") {
-            board[6][from_y] = 'q';
-        } else if (pick == "R") {
-            board[6][from_y] = 'r';
-        } else if (pick == "B") {
-            board[6][from_y] = 'b';
-        } else if (pick == "N") {
-            board[6][from_y] = 'k';
-        } else {
-            std::cout << "Неверный выбор. Фигура не будет превращена.\n";
+    const int knight_offsets[8][2] = {{2,1},{2,-1},{-2,1},{-2,-1},{1,2},{1,-2},{-1,2},{-1,-2}};
+    for (auto& off : knight_offsets) {
+        int nx = x + off[0];
+        int ny = y + off[1];
+        if (inside(nx, ny) && board[nx][ny] == knight) {
+            return true;
         }
     }
-    if (current_move_color == 'b') {
-        if (board[from_y][from_x] == board[1][from_y] && board[1][6] == 'P') {
-        string pick;
-        std::cout << "Выберите фигуру для превращения (Q, R, B, N): ";
-        std::cin >> pick;
-        if (pick == "Q") {
-            board[1][from_y] = 'Q';
-        } else if (pick == "R") {
-            board[1][from_y] = 'R';
-        } else if (pick == "B") {
-            board[1][from_y] = 'B';
-        } else if (pick == "N") {
-            board[1][from_y] = 'K';
-        } else {
-            std::cout << "Неверный выбор. Фигура не будет превращена.\n";
-        }
-    }
-}  
 
+    const int straight_offsets[4][2] = {{1,0},{-1,0},{0,1},{0,-1}};
+    for (auto& off : straight_offsets) {
+        int nx = x + off[0];
+        int ny = y + off[1];
+        int distance = 1;
+        while (inside(nx, ny)) {
+            char piece = board[nx][ny];
+            if (piece != 'e') {
+                if (piece == rook || piece == queen || (distance == 1 && piece == king)) {
+                    return true;
+                }
+                break;
+            }
+            nx += off[0];
+            ny += off[1];
+            distance++;
+        }
+    }
+
+    const int diagonal_offsets[4][2] = {{1,1},{1,-1},{-1,1},{-1,-1}};
+    for (auto& off : diagonal_offsets) {
+        int nx = x + off[0];
+        int ny = y + off[1];
+        int distance = 1;
+        while (inside(nx, ny)) {
+            char piece = board[nx][ny];
+            if (piece != 'e') {
+                if (piece == bishop || piece == queen || (distance == 1 && piece == king)) {
+                    return true;
+                }
+                break;
+            }
+            nx += off[0];
+            ny += off[1];
+            distance++;
+        }
+    }
+
+    return false;
+}
+
+
+bool is_in_check(const Board& board, char player) {
+    char king = (player == 'w') ? 'k' : 'K';
+    int king_x = -1;
+    int king_y = -1;
+    for (int x = 0; x < 8; ++x) {
+        for (int y = 0; y < 8; ++y) {
+            if (board[x][y] == king) {
+                king_x = x;
+                king_y = y;
+                break;
+            }
+        }
+        if (king_x != -1) {
+            break;
+        }
+    }
+    if (king_x == -1) {
+        return false;
+    }
+
+    char attacker = (player == 'w') ? 'b' : 'w';
+    return is_square_attacked(board, king_x, king_y, attacker);
+}
+
+bool would_leave_king_in_check(const Board& board, int from_x, int from_y, int to_x, int to_y, char current_player, const LastMove& last_move) {
+    Board temp = board;
+    char piece = temp[from_x][from_y];
+    bool en_passant = is_en_passant_capture(temp, from_x, from_y, to_x, to_y, current_player, last_move);
+    if (en_passant) {
+        temp[from_x][to_y] = 'e';
+    }
+    temp[to_x][to_y] = piece;
+    temp[from_x][from_y] = 'e';
+    return is_in_check(temp, current_player);
+}
 
 int main() {
-    char black[8] = {'R', 'K', 'B', 'Q', 'A', 'B', 'K', 'R'};
-    char white[8] = {'r', 'k', 'b', 'q', 'a', 'b', 'k', 'r'};
+    Board board(8, std::vector<char>(8, 'e'));
+    p wf[8] = {{7, 0}, {7, 1}, {7, 2}, {7, 3}, {7, 4}, {7, 5}, {7, 6}, {7, 7}};
+    p bf[8] = {{0, 0}, {0, 1}, {0, 2}, {0, 3}, {0, 4}, {1, 5}, {0, 6}, {0, 7}}; 
+    p wpf[8] = {{6, 0}, {6, 1}, {6, 2}, {6, 3}, {6, 4}, {6, 5}, {6, 6}, {6, 7}};
+    p bpf[8] = {{1, 0}, {1, 0}, {1, 0}, {1, 0}, {1, 0}, {1, 0}, {1, 0}, {1, 7}};
     
-    std::vector<std::vector<char>> board(8, std::vector<char>(8, 'e'));
+    init_board(board);
 
-    for (int i = 0; i < 8; i++) { 
-        board[1][i] = 'P'; 
-        board[6][i] = 'p'; 
-        board[0][i] = black[i]; 
-        board[7][i] = white[i];
+    char current_player = 'w';
+    LastMove last_move = {-1, -1, -1, -1, 'e'};
+    bool white_king_moved = false;
+    bool white_rook_kingside_moved = false;
+    bool white_rook_queenside_moved = false;
+    bool black_king_moved = false;
+    bool black_rook_kingside_moved = false;
+    bool black_rook_queenside_moved = false;
+
+    while (true) {
+        print_board(board);
+        std::cout << "Current player: " << (current_player == 'w' ? "white" : "black") << "\n";
+        std::cout << "Enter move as: from_row from_col to_row to_col (or q to quit): ";
+
+        std::string input;
+        std::getline(std::cin, input);
+        if (input == "q" || input == "Q") {
+            break;
+        }
+
+        std::istringstream stream(input);
+        int from_x, from_y, to_x, to_y;
+        if (!(stream >> from_x >> from_y >> to_x >> to_y)) {
+            std::cout << "Invalid input. Try again.\n";
+            continue;
+        }
+        
+        if (!is_legal_move(board, from_x, from_y, to_x, to_y, current_player, last_move,
+                           current_player == 'w' ? white_king_moved : black_king_moved,
+                           current_player == 'w' ? white_rook_kingside_moved : black_rook_kingside_moved,
+                           current_player == 'w' ? white_rook_queenside_moved : black_rook_queenside_moved)) {
+            std::cout << "Illegal move. Try again.\n";
+            continue;
+        }
+
+        char moved_piece = board[from_x][from_y];
+        bool en_passant = is_en_passant_capture(board, from_x, from_y, to_x, to_y, current_player, last_move);
+        if (en_passant) {
+            board[from_x][to_y] = 'e';
+        }
+
+        bool castle_move = (std::tolower(static_cast<unsigned char>(moved_piece)) == 'k' && std::abs(to_y - from_y) == 2);
+
+        board[to_x][to_y] = moved_piece;
+        board[from_x][from_y] = 'e';
+
+        if (castle_move) {
+            if (moved_piece == 'k') {
+                if (to_y == 6) {
+                    board[7][5] = 'r';
+                    board[7][7] = 'e';
+                } else if (to_y == 2) {
+                    board[7][3] = 'r';
+                    board[7][0] = 'e';
+                }
+            } else if (moved_piece == 'K') {
+                if (to_y == 6) {
+                    board[0][5] = 'R';
+                    board[0][7] = 'e';
+                } else if (to_y == 2) {
+                    board[0][3] = 'R';
+                    board[0][0] = 'e';
+                }
+            }
+        }
+
+        if (moved_piece == 'p' && to_x == 0) {
+            board[to_x][to_y] = choose_promotion_piece(current_player);
+        }
+        if (moved_piece == 'P' && to_x == 7) {
+            board[to_x][to_y] = choose_promotion_piece(current_player);
+        }
+
+        if (moved_piece == 'k') {
+            white_king_moved = true;
+        } else if (moved_piece == 'K') {
+            black_king_moved = true;
+        } else if (moved_piece == 'r') {
+            if (from_x == 7 && from_y == 7) {
+                white_rook_kingside_moved = true;
+            } else if (from_x == 7 && from_y == 0) {
+                white_rook_queenside_moved = true;
+            }
+        } else if (moved_piece == 'R') {
+            if (from_x == 0 && from_y == 7) {
+                black_rook_kingside_moved = true;
+            } else if (from_x == 0 && from_y == 0) {
+                black_rook_queenside_moved = true;
+            }
+        }
+
+        last_move = {from_x, from_y, to_x, to_y, moved_piece};
+        current_player = (current_player == 'w') ? 'b' : 'w';
     }
 
-    st.white_cord_pawn = {{6, 0}, {6, 1}, {6, 2}, {6, 3}, {6, 4}, {6, 5}, {6, 6}, {6, 7}};
-    st.black_cord_pawn = {{1, 0}, {1, 1}, {1, 2}, {1, 3}, {1, 4}, {1, 5}, {1, 6}, {1, 7}};
-    st.white_where = {{7, 0}, {7, 1}, {7, 2}, {7, 3}, {7, 4}, {7, 5}, {7, 6}, {7, 7}};
-    st.black_where = {{0, 0}, {0, 1}, {0, 2}, {0, 3}, {0, 4}, {0, 5}, {0, 6}, {0, 7}};
-
-    print_board(board);
     return 0;
 }
